@@ -4,13 +4,14 @@ name: 取 Windscribe 账号
 # 早被别人用过，Windscribe 只会发 status=2 的降额账号（1MB），
 # 那种号连代理凭据都取不到。runner 的 IP 干净，所以放这儿开。
 #
-# 免费额度每月 2GB。用完了手动跑一次这个流水线换个号即可。
+# 免费额度每月 2GB。每周一凌晨自动开新号换上，等于每月约 8GB。
+# 拿到降额号脚本会失败退出、不会推送，旧号继续可用。
 
 on:
   workflow_dispatch:
-  # 每月 1 号跑一次，对上 Windscribe 的月度重置
+  # 每周一凌晨 4 点（北京时间）跑一次换新号；cron 用 UTC，即周日 20 点
   schedule:
-    - cron: '0 4 1 * *'
+    - cron: '0 20 * * 0'
 
 permissions:
   contents: read
