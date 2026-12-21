@@ -340,7 +340,9 @@ export function buildConfig(warp, opera, proton, wind) {
   const protonByCC = {};   // 国家 -> 该国节点名，用来按国家分组
   if (proton && proton.servers && proton.servers.length) {
     proton.servers.forEach((srv, i) => {
-      const ent = v4Entries[i % v4Entries.length];
+      // dialer-proxy 指「WARP直连」分组：数字名接入点（如 198.1-443）
+      // 在部分 mihomo Alpha 内核里 WG 按名查找会报 proxyName not found，
+      // 且隧道必须自带 DNS，否则域名解析全挂。2026-12-21 实测指分组+DNS 通。
       protonNames.push(srv.name);
       // 节点名形如「日本1」，去掉尾号就是国家名
       const cc = srv.name.replace(/\d+$/, "");
@@ -354,7 +356,9 @@ export function buildConfig(warp, opera, proton, wind) {
     public-key: ${srv.pub}
     udp: true
     mtu: 1280
-    dialer-proxy: ${ent}`);
+    remote-dns-resolve: true
+    dns: [10.2.0.1]
+    dialer-proxy: WARP直连`);
     });
   }
 
