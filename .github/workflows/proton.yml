@@ -68,11 +68,8 @@ jobs:
               if [ -n "${{ secrets.WORKER_PUSH_URL }}" ]; then
                 echo '已自动推送到 Worker，配置随即更新。'
               else
-                echo '没配推送地址，复制下面这段粘贴到 Worker 管理页：'
-                echo
-                echo '```'
-                cat dist/proton-blob.txt
-                echo '```'
+                # 公开仓库的摘要谁都能看，凭据绝不能打在这里
+                echo '没配推送地址，凭据未推送。请配好 WORKER_PUSH_URL 后重跑。'
               fi
               echo
               echo '证书 7 天有效，本流水线每 3 天自动跑一次，不用手动管。'
@@ -80,12 +77,3 @@ jobs:
               echo '生成失败，看上面的日志。'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: 上传 artifact
-        if: success()
-        uses: actions/upload-artifact@v6
-        with:
-          name: proton-blob
-          path: dist/proton-blob.txt
-          retention-days: 7
-          if-no-files-found: error
