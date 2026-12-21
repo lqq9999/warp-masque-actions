@@ -38,7 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${URL:-}" ]; then
-            echo "没配 WORKER_PUSH_URL，跳过推送。账号在 artifact 里，可手动粘贴。"
+            echo "没配 WORKER_PUSH_URL，跳过推送。请配好后重跑。"
             exit 0
           fi
           # 和 Proton 共用一个推送地址，末尾加 /wind 区分
@@ -48,15 +48,6 @@ jobs:
           cat /tmp/resp.json; echo
           [ "$CODE" = "200" ] || { echo "推送失败"; exit 1; }
 
-      - name: 上传 artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: wind-account
-          path: dist/wind-account.json
-          retention-days: 1
-          if-no-files-found: ignore
-
       - name: 摘要
         if: always()
         run: |
@@ -64,14 +55,13 @@ jobs:
             echo '## Windscribe 账号'
             echo
             if [ -s dist/wind-account.json ]; then
-              UID_=$(jq -r .userId dist/wind-account.json)
               GB=$(jq -r '.trafficMax/1073741824|floor*100/100' dist/wind-account.json)
-              echo "账号 \`$UID_\`，额度 ${GB} GB"
+              echo "账号已生成，额度 ${GB} GB"
               echo
               if [ -n "${{ secrets.WORKER_PUSH_URL }}" ]; then
                 echo '已推送到 Worker，订阅里会出现 Windscribe 线路。'
               else
-                echo '没配 `WORKER_PUSH_URL`，账号在下面的 artifact 里。'
+                echo '没配 `WORKER_PUSH_URL`，账号未推送。请配好后重跑。'
               fi
             else
               echo '开户没成功。多半是这台 runner 的 IP 被用过了，重跑一次就行。'
