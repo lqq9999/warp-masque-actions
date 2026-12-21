@@ -6,7 +6,8 @@ Worker 不碰 Proton 登录（那会触发风控），只消费这段文本。
 
 用法: PROTON_USER=x PROTON_PASS=y python3 gen_proton.py <输出目录>
 """
-import asyncio, base64, hashlib, json, os, sys, time
+import asyncio, base64, hashlib, json, os, platform, re, sys, time
+import urllib.request
 from proton.session import Session
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from cryptography.hazmat.primitives import serialization
@@ -16,6 +17,33 @@ WANT = {"JP": "日本", "SG": "新加坡", "US": "美国", "NL": "荷兰",
         "CH": "瑞士", "CA": "加拿大", "PL": "波兰", "RO": "罗马尼亚",
         "NO": "挪威", "MX": "墨西哥"}
 PER_COUNTRY = 3     # 每国取几台
+
+# Proton 会按 appversion 拒绝太旧的客户端（HTTP 422 / Code 5003），
+# 所以每次运行时去官方 api-core 仓库拉最新版本号，不再写死。
+# 拉不到时用内置版本兜底（2026-12-21 时的最新版）。
+FALLBACK_CLIENT_VERSION = "7.0.0"
+VERSIONS_URL = ("https://raw.githubusercontent.com/ProtonVPN/"
+                "python-proton-vpn-api-core/stable/versions.yml")
+
+
+def latest_client_version() -> str:
+    """取官方 api-core 的最新版本号，取不到就用内置版本。"""
+    pinned = os.environ.get("PROTON_CLIENT_VERSION", "").strip()
+    if re.fullmatch(r"\d+\.\d+\.\d+", pinned):
+        return pinned
+    try:
+        req = urllib.request.Request(
+            VERSIONS_URL, headers={"User-Agent": "warp-masque-actions"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            text = resp.read().decode("utf-8", "replace")
+        m = re.search(r"^version:\s*(\d+\.\d+\.\d+)\s*$", text, re.M)
+        if m:
+            return m.group(1)
+        print("versions.yml 里没解析到版本号，用内置版本")
+    except Exception as e:
+        print(f"拉取最新客户端版本失败，用内置版本 "
+              f"{FALLBACK_CLIENT_VERSION}：{e}")
+    return FALLBACK_CLIENT_VERSION
 
 
 def ed25519_to_wg(raw_sk: bytes) -> str:
@@ -29,8 +57,12 @@ def ed25519_to_wg(raw_sk: bytes) -> str:
 
 async def main():
     outdir = sys.argv[1] if len(sys.argv) > 1 else "dist"
-    s = Session(appversion="linux-vpn@4.8.2",
-                user_agent="ProtonVPN/4.8.2 (Linux; Ubuntu/24.04)")
+    version = latest_client_version()
+    arch = platform.machine().replace("_", "-") or "x86-64"
+    appversion = f"linux-vpn-gui@{version}+{arch}"
+    print(f"当前使用的 appversion: {appversion}")
+    s = Session(appversion=appversion,
+                user_agent=f"ProtonVPN/{version} (Linux; ubuntu/24.04)")
 
     if not await s.async_authenticate(os.environ["PROTON_USER"],
                                       os.environ["PROTON_PASS"]):
