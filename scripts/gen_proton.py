@@ -8,15 +8,15 @@ Worker 不碰 Proton 登录（那会触发风控），只消费这段文本。
 """
 import asyncio, base64, hashlib, json, os, platform, re, sys, time
 import urllib.request
-from proton.session import Session
-from cryptography.hazmat.primitives.asymmetric import ed25519
-from cryptography.hazmat.primitives import serialization
+# proton / cryptography 只在 main() 里用，延迟到函数内导入，
+# 这样离线测试选服逻辑时不用装这两个包。
 
 # 只挑这些国家的落地，够用且不会让配置爆炸
 WANT = {"JP": "日本", "SG": "新加坡", "US": "美国", "NL": "荷兰",
         "CH": "瑞士", "CA": "加拿大", "PL": "波兰", "RO": "罗马尼亚",
         "NO": "挪威", "MX": "墨西哥"}
 PER_COUNTRY = 3     # 每国取几台
+IPV6_FEATURE = 16   # Features 位掩码里的 IPv6 支持位
 
 # Proton 会按 appversion 拒绝太旧的客户端（HTTP 422 / Code 5003），
 # 所以每次运行时去官方 api-core 仓库拉最新版本号，不再写死。
@@ -55,7 +55,85 @@ def ed25519_to_wg(raw_sk: bytes) -> str:
     return base64.b64encode(bytes(h)).decode()
 
 
+def _is_online(obj) -> bool:
+    """Status=1 在线、0 离线。字段缺失/为 None 时当在线，兼容旧数据不误杀。"""
+    status = (obj or {}).get("Status")
+    return status is None or status != 0
+
+
+def _pick_physical(logical):
+    """同 logical 内选第一个在线且带公钥+EntryIP 的 physical，
+    不再无条件取 Servers[0]（它可能已离线）。选不到返回 None。"""
+    for phys in logical.get("Servers") or []:
+        if not _is_online(phys):
+            continue
+        if phys.get("X25519PublicKey") and phys.get("EntryIP"):
+            return phys
+    return None
+
+
+def _has_ipv6(logical, phys) -> bool:
+    features = (logical.get("Features") or 0) | (phys.get("Features") or 0)
+    return bool(features & IPV6_FEATURE)
+
+
+def select_servers(logicals, want=None, per_country=PER_COUNTRY):
+    """从 logicals 列表挑免费落地，每国 per_country 台。
+
+    - 只选 Tier 0、目标国家、logical 在线的；
+    - physical 选第一个在线的（见 _pick_physical）；
+    - 同国家内 EntryIP 去重，避免三台其实是同一入口；
+    - 排序以 Score 为主（越小越好），IPv6 支持只在同一 Score 档位
+      （整数档）内优先，不为它选到明显更差/高负载的服务器；
+      同档同 IPv6 时再比 Score、Load。
+    返回 blob v1 的 servers 列表（多带 domain 字段，Worker 暂不用）。
+    """
+    want = WANT if want is None else want
+    candidates = []
+    for srv in logicals or []:
+        if srv.get("Tier") != 0:
+            continue
+        cc = srv.get("ExitCountry")
+        if cc not in want or not _is_online(srv):
+            continue
+        phys = _pick_physical(srv)
+        if phys is None:
+            continue
+        score = srv.get("Score")
+        score = 99 if score is None else score
+        load = srv.get("Load")
+        candidates.append((
+            int(score),                       # Score 档位
+            0 if _has_ipv6(srv, phys) else 1,  # 档内 IPv6 优先
+            score,
+            100 if load is None else load,
+            cc, phys,
+        ))
+    candidates.sort(key=lambda c: c[:4])
+
+    picked, by_cc, seen_ip = [], {}, {}
+    for _, _, _, _, cc, phys in candidates:
+        if by_cc.get(cc, 0) >= per_country:
+            continue
+        ip = phys["EntryIP"]
+        if ip in seen_ip.setdefault(cc, set()):
+            continue
+        seen_ip[cc].add(ip)
+        by_cc[cc] = by_cc.get(cc, 0) + 1
+        picked.append({
+            "name": f"{want[cc]}{by_cc[cc]}",
+            "cc": cc, "ip": ip, "port": 51820,
+            "pub": phys["X25519PublicKey"],
+            "domain": phys.get("Domain") or "",
+        })
+    return picked
+
+
 async def main():
+    from proton.session import Session
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+    from cryptography.hazmat.primitives import serialization
+
     outdir = sys.argv[1] if len(sys.argv) > 1 else "dist"
     version = latest_client_version()
     arch = platform.machine().replace("_", "-") or "x86-64"
@@ -89,25 +167,12 @@ async def main():
     print(f"证书到期 {time.strftime('%F %T', time.gmtime(exp))} UTC "
           f"（{(exp - time.time()) / 86400:.1f} 天）")
 
-    # 服务器列表，只要免费的
+    # 服务器列表，只要免费的；选服细节见 select_servers
     lg = await s.async_api_request("/vpn/logicals")
-    free = [x for x in lg["LogicalServers"] if x.get("Tier") == 0]
-
-    picked, by_cc = [], {}
-    for srv in sorted(free, key=lambda x: x.get("Score", 99)):
-        cc = srv["ExitCountry"]
-        if cc not in WANT or by_cc.get(cc, 0) >= PER_COUNTRY:
-            continue
-        phys = (srv.get("Servers") or [{}])[0]
-        pub = phys.get("X25519PublicKey")
-        ip = phys.get("EntryIP")
-        if not (pub and ip):
-            continue
-        by_cc[cc] = by_cc.get(cc, 0) + 1
-        picked.append({
-            "name": f"{WANT[cc]}{by_cc[cc]}",
-            "cc": cc, "ip": ip, "port": 51820, "pub": pub,
-        })
+    picked = select_servers(lg["LogicalServers"])
+    by_cc = {}
+    for srv in picked:
+        by_cc[srv["cc"]] = by_cc.get(srv["cc"], 0) + 1
 
     print(f"选中 {len(picked)} 台，覆盖 {len(by_cc)} 国: "
           + " ".join(f"{c}x{n}" for c, n in sorted(by_cc.items())))
@@ -134,4 +199,5 @@ async def main():
     print("把这段整个复制，粘贴到 Worker 管理页的 Proton 凭据框即可。")
 
 
-asyncio.run(main())
+if __name__ == "__main__":
+    asyncio.run(main())
